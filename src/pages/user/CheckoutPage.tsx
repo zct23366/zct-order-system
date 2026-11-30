@@ -9,15 +9,19 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { cartLineKey, useCart } from '@/contexts/CartContext';
 import { usePaymentConfig } from '@/hooks/useData';
-import type { PaymentMethod } from '@/types/types';
+import { createOrder, updateOrderStatus } from '@/services/api';
+import { OrderNumberOverlay } from '@/components/common/OrderNumberOverlay';
+import type { Order, PaymentMethod } from '@/types/types';
 import { PAYMENT_METHOD_LABELS, getLocalizedName } from '@/types/types';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
   const { t, lang } = useLanguage();
-  const { items, updateQuantity, removeItem, totalAmount } = useCart();
+  const { items, updateQuantity, removeItem, totalAmount, clearCart } = useCart();
   const { config, loading: configLoading } = usePaymentConfig();
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
 
   // 结算页停留时预取付款页分包，点「去支付」后不用再等分包下载
   useEffect(() => { void import('@/pages/user/PaymentPage'); }, []);
@@ -28,16 +32,39 @@ export default function CheckoutPage() {
   if (config?.paypay_enabled) availableMethods.push('paypay');
   if (config?.cash_enabled) availableMethods.push('cash');
 
-  const handleSubmit = () => {
+  // 零元单（全场免费 / 价格 0）：不经过付款页，提交即建单并跳出取餐号。
+  // 付款方式只在顾客选了才记，没选就记现金——订单表该列非空，统计页按它分类。
+  const isFreeOrder = totalAmount <= 0;
+
+  const handleSubmit = async () => {
     if (items.length === 0) { toast.warning(t.checkout.cartEmpty); navigate('/'); return; }
+    if (isFreeOrder) {
+      if (submitting) return;
+      setSubmitting(true);
+      try {
+        const order = await createOrder(items, totalAmount, paymentMethod ?? 'cash', lang);
+        // 与付款页一致落到 pending_payment：出餐台的即时订阅只认这个状态，店里的接单流程也从它开始
+        await updateOrderStatus(order.id, 'pending_payment');
+        clearCart();
+        setCompletedOrder({ ...order, status: 'pending_payment' });
+      } catch {
+        toast.error(t.payment.submitting);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     if (!paymentMethod) { toast.warning(t.checkout.selectPaymentWarn); return; }
     navigate('/payment', { state: { paymentMethod } });
   };
 
-  if (items.length === 0) { navigate('/'); return null; }
+  if (items.length === 0 && !completedOrder) { navigate('/'); return null; }
 
   return (
     <div className="app-page bg-background page-enter">
+      {completedOrder && (
+        <OrderNumberOverlay order={completedOrder} onDone={() => navigate('/', { replace: true })} />
+      )}
       <div className="max-w-3xl mx-auto px-5 py-6 md:px-8 md:py-8 flex flex-col gap-5">
 
         {/* 返回 */}
@@ -151,8 +178,8 @@ export default function CheckoutPage() {
         <Button
           className="w-full h-14 bg-primary text-primary-foreground hover:bg-secondary text-lg font-medium rounded-2xl btn-press"
           onClick={handleSubmit}
-          disabled={!paymentMethod}
-          style={!paymentMethod ? {
+          disabled={(!paymentMethod && !isFreeOrder) || submitting}
+          style={!paymentMethod && !isFreeOrder ? {
             opacity: 0.5, background: 'rgba(180,120,60,0.3)', border: '1px solid rgba(200,150,100,0.12)'
           } : {
             boxShadow: '0 4px 16px rgba(8,4,2,0.35), 0 0 20px rgba(217,152,59,0.10)'
