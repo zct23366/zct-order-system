@@ -27,28 +27,48 @@ interface CartContextValue {
 const CartContext = createContext<CartContextValue | null>(null);
 
 /** 计算单个购物车项的单价（商品基础价 + 选项总价） */
-function itemUnitPrice(item: CartItem): number {
+export function cartItemUnitPrice(item: CartItem): number {
   const optExtra = item.selectedOptions.reduce(
     (s, o) => s + o.unit_price * o.quantity, 0
   );
   return item.product.price + optExtra;
 }
 
+/** 购物车合计金额（行单价 × 数量）。 */
+export function cartTotalAmount(items: CartItem[]): number {
+  return items.reduce((sum, i) => sum + cartItemUnitPrice(i) * i.quantity, 0);
+}
+
+/**
+ * 按 addItem 的合并规则往列表里加商品：同一商品 + 完全相同的选项才合并数量。
+ * 纯函数，供「立即结账」在零元单里算出一份可直接落单的清单，而不必等 state 刷新。
+ * @param items 现有购物车项
+ * @param product 要加入的商品
+ * @param selectedOptions 已选选项
+ * @param quantity 加入份数
+ * @returns 新的购物车项数组
+ */
+export function mergeCartLines(
+  items: CartItem[],
+  product: Product,
+  selectedOptions: CartItemOption[] = [],
+  quantity = 1,
+): CartItem[] {
+  const key = cartLineKey({ product, selectedOptions });
+  const idx = items.findIndex((i) => cartLineKey(i) === key);
+  if (idx >= 0) {
+    return items.map((item, i) =>
+      i === idx ? { ...item, quantity: item.quantity + quantity } : item
+    );
+  }
+  return [...items, { product, quantity, selectedOptions }];
+}
+
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
 
   const addItem = useCallback((product: Product, selectedOptions: CartItemOption[] = []) => {
-    setItems(prev => {
-      // 同一商品 + 完全相同的选项配置才合并数量
-      const key = cartLineKey({ product, selectedOptions });
-      const existingIdx = prev.findIndex(i => cartLineKey(i) === key);
-      if (existingIdx >= 0) {
-        return prev.map((item, idx) =>
-          idx === existingIdx ? { ...item, quantity: item.quantity + 1 } : item
-        );
-      }
-      return [...prev, { product, quantity: 1, selectedOptions }];
-    });
+    setItems(prev => mergeCartLines(prev, product, selectedOptions, 1));
   }, []);
 
   const removeItem = useCallback((lineKey: string) => {
@@ -67,9 +87,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const clearCart = useCallback(() => setItems([]), []);
 
-  const totalAmount = items.reduce(
-    (sum, i) => sum + itemUnitPrice(i) * i.quantity, 0
-  );
+  const totalAmount = cartTotalAmount(items);
 
   const totalCount = items.reduce((sum, i) => sum + i.quantity, 0);
 

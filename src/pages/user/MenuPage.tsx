@@ -4,8 +4,10 @@ import { ShoppingCart, Plus, Minus, Trash2, UtensilsCrossed, Phone, Sparkles, X,
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { toast } from 'sonner';
-import { cartLineKey, useCart } from '@/contexts/CartContext';
+import { cartLineKey, cartTotalAmount, mergeCartLines, useCart } from '@/contexts/CartContext';
 import { useMenu } from '@/hooks/useData';
+import { useFreeCheckout } from '@/hooks/use-free-checkout';
+import { OrderNumberOverlay } from '@/components/common/OrderNumberOverlay';
 import { useLanguage } from '@/contexts/LanguageContext';
 import type { Product, ProductOption, CartItemOption } from '@/types/types';
 import { getLocalizedName, getLocalizedDesc, getLocalizedOptionName, getLocalizedSectionContent, productInCategory, getProductCategoryIds, comboAddonSnapshot } from '@/types/types';
@@ -26,6 +28,8 @@ export default function MenuPage() {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [sortKey, setSortKey] = useState<SortKey>('default');
   const [cartOpen, setCartOpen] = useState(false);
+  // 零元单：菜单页的结账按钮 / 详情页「立即结账」都直接出号，不进结算页与付款页
+  const { isFree, completedOrder, submitFree, reset: resetFreeCheckout } = useFreeCheckout();
 
   // ── 商品详情弹窗状态 ──
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
@@ -160,8 +164,12 @@ export default function MenuPage() {
   const handleDetailBuyNow = () => {
     if (!detailProduct) return;
     const selectedOptions = buildSelectedOptions();
+    // 「立即结账」当场加购，购物车 state 这一刻还没刷新，所以自己算一份落单清单
+    let next = items;
+    for (let i = 0; i < detailQty; i++) next = mergeCartLines(next, detailProduct, selectedOptions, 1);
     for (let i = 0; i < detailQty; i++) addItem(detailProduct, selectedOptions);
     closeDetail();
+    if (cartTotalAmount(next) <= 0) { void submitFree(next); return; }
     navigate('/checkout');
   };
 
@@ -253,6 +261,7 @@ export default function MenuPage() {
   const handleCheckout = () => {
     if (items.length === 0) { toast.warning(t.checkout.cartEmpty); return; }
     setCartOpen(false);
+    if (isFree) { void submitFree(); return; }
     navigate('/checkout');
   };
 
@@ -269,6 +278,9 @@ export default function MenuPage() {
 
   return (
     <div className="landscape-container page-enter">
+      {completedOrder && (
+        <OrderNumberOverlay order={completedOrder} onDone={resetFreeCheckout} />
+      )}
       {/* ── 顶部栏 ── */}
       <header className="shrink-0 z-30 border-b"
         style={{ background: 'hsl(20 28% 6%)', borderColor: 'rgba(200,150,100,0.08)' }}>

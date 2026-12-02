@@ -9,19 +9,19 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { cartLineKey, useCart } from '@/contexts/CartContext';
 import { usePaymentConfig } from '@/hooks/useData';
-import { createOrder, updateOrderStatus } from '@/services/api';
+import { useFreeCheckout } from '@/hooks/use-free-checkout';
 import { OrderNumberOverlay } from '@/components/common/OrderNumberOverlay';
-import type { Order, PaymentMethod } from '@/types/types';
+import type { PaymentMethod } from '@/types/types';
 import { PAYMENT_METHOD_LABELS, getLocalizedName } from '@/types/types';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
   const { t, lang } = useLanguage();
-  const { items, updateQuantity, removeItem, totalAmount, clearCart } = useCart();
+  const { items, updateQuantity, removeItem, totalAmount } = useCart();
   const { config, loading: configLoading } = usePaymentConfig();
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+  // 零元单：不进付款页，提交即建单并跳出取餐号（与菜单页的结账按钮共用同一套逻辑）
+  const { isFree: isFreeOrder, submitting, completedOrder, submitFree } = useFreeCheckout();
 
   // 结算页停留时预取付款页分包，点「去支付」后不用再等分包下载
   useEffect(() => { void import('@/pages/user/PaymentPage'); }, []);
@@ -32,28 +32,10 @@ export default function CheckoutPage() {
   if (config?.paypay_enabled) availableMethods.push('paypay');
   if (config?.cash_enabled) availableMethods.push('cash');
 
-  // 零元单（全场免费 / 价格 0）：不经过付款页，提交即建单并跳出取餐号。
   // 付款方式只在顾客选了才记，没选就记现金——订单表该列非空，统计页按它分类。
-  const isFreeOrder = totalAmount <= 0;
-
   const handleSubmit = async () => {
     if (items.length === 0) { toast.warning(t.checkout.cartEmpty); navigate('/'); return; }
-    if (isFreeOrder) {
-      if (submitting) return;
-      setSubmitting(true);
-      try {
-        const order = await createOrder(items, totalAmount, paymentMethod ?? 'cash', lang);
-        // 与付款页一致落到 pending_payment：出餐台的即时订阅只认这个状态，店里的接单流程也从它开始
-        await updateOrderStatus(order.id, 'pending_payment');
-        clearCart();
-        setCompletedOrder({ ...order, status: 'pending_payment' });
-      } catch {
-        toast.error(t.payment.submitting);
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
+    if (isFreeOrder) { await submitFree(undefined, paymentMethod ?? 'cash'); return; }
     if (!paymentMethod) { toast.warning(t.checkout.selectPaymentWarn); return; }
     navigate('/payment', { state: { paymentMethod } });
   };
